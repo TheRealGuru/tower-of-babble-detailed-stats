@@ -12,6 +12,11 @@ namespace SticksAndStones.Game
     public class GameController : MonoBehaviour { }
 }
 
+namespace SticksAndStones.Meta
+{
+    public static class CommunalTalents { public static float BurnAuraPct { get { throw null; } } }
+}
+
 namespace SticksAndStones.Sim
 {
     public class Building : MonoBehaviour
@@ -19,6 +24,9 @@ namespace SticksAndStones.Sim
         public int StatsId;
         public Data.UnitDef Base { get { throw null; } }
         public bool IsCivilian { get { throw null; } }
+        public Dictionary<string, float> EffectiveSpecials() { throw null; }
+        public float EffectiveDamage() { throw null; }
+        public float SupportAuraMult() { throw null; }
     }
 
     public class Enemy : MonoBehaviour
@@ -28,7 +36,16 @@ namespace SticksAndStones.Sim
     }
 
     public class WaveManager : MonoBehaviour { }
-    public static class WaveState { public static bool Combat { get { throw null; } } }
+    public static class WaveState { public static float CombatTime; public static bool Combat { get { throw null; } } }
+
+    public static class Relics
+    {
+        public static bool Has(string id) { throw null; }
+        public static float AuraMult() { throw null; }
+        public static float BurnAuraRateMult() { throw null; }
+        public static float HealAuraMult() { throw null; }
+        public static float BurnMult() { throw null; }
+    }
 
     public static class MatchStats
     {

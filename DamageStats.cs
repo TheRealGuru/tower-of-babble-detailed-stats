@@ -4,6 +4,7 @@ using System.Reflection;
 using BepInEx;
 using HarmonyLib;
 using SticksAndStones.Game;
+using SticksAndStones.Meta;
 using SticksAndStones.Sim;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -11,11 +12,12 @@ using UnityEngine.InputSystem;
 /// <summary>
 /// Damage stats for Towers of Babble: hold Ctrl while pointing at a tower and its hover box says where its
 /// damage came from in the last wave (or the current one), what crits added, and how much was overkill.
+/// It also adds real numbers to the burn, heal and armour auras in that box.
 ///
 /// It only listens. The game reports each hit to MatchStats right after applying it, so a hit is measured as the enemy
 /// takes it (which gives the health it had left) and filed under the tower and kind the game then reports.
 /// </summary>
-[BepInPlugin("babblesolver.damagestats", "Damage Stats", "0.2.0")]
+[BepInPlugin("babblesolver.damagestats", "Damage Stats", "0.3.0")]
 public class DamageStats : BaseUnityPlugin
 {
     private enum Source { Main, Multishot, Pierce, Chain, Splash, Splinter, Overflow, Poison, PoisonBurst, Burn, Thorns, Punishment }
@@ -37,6 +39,9 @@ public class DamageStats : BaseUnityPlugin
     /// <summary>A burn or poison tick that may turn out to be the one that kills.</summary>
     private struct Tick { public Enemy Enemy; public int Id; public Source Source; public float Share; }
 
+    /// <summary>What one tower added to an enemy's next burn tick.</summary>
+    private struct BurnPart { public int Id; public float Amount; }
+
     private static readonly Dictionary<int, Stats> byTower = new Dictionary<int, Stats>();     // by the game's StatsId
 
     // ----- lifecycle -----
@@ -48,12 +53,15 @@ public class DamageStats : BaseUnityPlugin
             & Patch(harmony, typeof(Enemy), "TakeTrueDamage", "BeforeHit", "AfterTrueHit")
             & Patch(harmony, typeof(Enemy), "Update", "BeforeEnemyUpdate", null)
             & Patch(harmony, typeof(Enemy), "ApplyDot", "BeforeDot", "AfterDot")
+            & Patch(harmony, typeof(Enemy), "ApplyBurn", null, "AfterBurn")
             & Patch(harmony, typeof(Enemy), "DieFromDamage", "BeforeDeath", null)
             & Patch(harmony, typeof(GameController), "DeliverHit", "BeforeDeliver", "AfterDeliver")
             & Patch(harmony, typeof(MatchStats), "Damage", "OnDamage", null)
             & Patch(harmony, typeof(MatchStats), "Reset", "OnNewLevel", null)
             & Patch(harmony, typeof(WaveManager), "StartWave", "OnWaveStart", null)
-            & Patch(harmony, typeof(Building), "DescribeStats", null, "AddToHoverBox");
+            & Patch(harmony, typeof(Building), "DescribeStats", null, "AddToHoverBox")
+            & Patch(harmony, typeof(Building), "SpecialRow", "BeforeSpecials", "AfterSpecials")
+            & Patch(harmony, typeof(Building), "SpecialText", null, "AddAuraNumbers");
         Logger.LogInfo(all ? "Loaded. Hold Ctrl and point at a tower in a level." : "The game changed, so some numbers will be missing or wrong.");
     }
 
@@ -67,10 +75,10 @@ public class DamageStats : BaseUnityPlugin
 
     private static HarmonyMethod Mine(string name) { return name == null ? null : new HarmonyMethod(AccessTools.Method(typeof(DamageStats), name)); }
 
-    private static void OnNewLevel() { byTower.Clear(); ticks.Clear(); hitWaiting = false; }
+    private static void OnNewLevel() { byTower.Clear(); ticks.Clear(); burning.Clear(); hitWaiting = false; }
 
     /// <summary>The last wave stays up until the next one really starts.</summary>
-    private static void OnWaveStart() { if (!WaveState.Combat) byTower.Clear(); }
+    private static void OnWaveStart() { if (!WaveState.Combat) { byTower.Clear(); burning.Clear(); } }
 
     // ----- hits: measured by the enemy, then claimed by the report that follows -----
 
@@ -167,13 +175,42 @@ public class DamageStats : BaseUnityPlugin
         for (int i = ticks.Count - 1; i >= 0; i--) if (ticks[i].Enemy == enemy) ticks.RemoveAt(i);
     }
 
+    /// <summary>Overlapping burn auras fill one pool per enemy, and the game credits each tick to the strongest. This remembers who added what.</summary>
+    private static readonly Dictionary<Enemy, List<BurnPart>> burning = new Dictionary<Enemy, List<BurnPart>>();
+
+    private static void AfterBurn(Enemy __instance, float dmg, Building source, float ____burnAccum)
+    {
+        if (dmg <= 0f || source == null || source.StatsId == 0 || ____burnAccum <= 0f) return;      // nothing added if the enemy is immune
+        List<BurnPart> parts;
+        if (!burning.TryGetValue(__instance, out parts)) burning[__instance] = parts = new List<BurnPart>();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (parts[i].Id != source.StatsId) continue;
+            parts[i] = new BurnPart { Id = source.StatsId, Amount = parts[i].Amount + dmg };
+            return;
+        }
+        parts.Add(new BurnPart { Id = source.StatsId, Amount = dmg });
+    }
+
     private static void FileTick(int id, MatchStats.Dmg kind, float amount)
     {
         Source source = kind == MatchStats.Dmg.Burn ? Source.Burn : Source.Poison;
         if (ticks.Count > 0 && ticks[ticks.Count - 1].Enemy == ticking && ticks[ticks.Count - 1].Source != source) DropTicks(ticking);
+        List<BurnPart> parts;
+        if (source == Source.Burn && ticking != null && burning.TryGetValue(ticking, out parts) && parts.Count > 0)
+        {
+            float total = 0f;
+            foreach (BurnPart p in parts) total += p.Amount;
+            foreach (BurnPart p in parts) AddTick(p.Id, source, amount * p.Amount / total);
+            parts.Clear();
+        }
+        else AddTick(id, source, amount);
+    }
+
+    private static void AddTick(int id, Source source, float amount)
+    {
         if (id == 0 || amount <= 0f) return;
-        Stats s = Of(id);
-        s.Useful[(int)source] += amount;
+        Of(id).Useful[(int)source] += amount;
         float health = ticking == null ? 0f : ticking.Health;       // not yet reduced by this tick
         if (health > 0f) ticks.Add(new Tick { Enemy = ticking, Id = id, Source = source, Share = amount / health });
     }
@@ -186,6 +223,7 @@ public class DamageStats : BaseUnityPlugin
             Of(ticks[i].Id).Wasted[(int)ticks[i].Source] += __instance.Overkill * ticks[i].Share;
         }
         DropTicks(__instance);
+        burning.Remove(__instance);
     }
 
     private static Stats Of(int id)
@@ -236,6 +274,34 @@ public class DamageStats : BaseUnityPlugin
         List<string> shown = new List<string>();
         foreach (string name in names) if (parts[name] >= useful * 0.01f && parts[name] > 0f) shown.Add(Percent(parts[name], useful) + " " + name);
         return string.Join(", ", shown.ToArray());
+    }
+
+    // ----- aura numbers: the same sums the game does every frame -----
+
+    private static Building describing;         // null when the text is for a word that isn't built
+
+    private static void BeforeSpecials(Building __instance) { describing = __instance; }
+    private static void AfterSpecials() { describing = null; }
+
+    private static void AddAuraNumbers(string name, float v, ref string __result)
+    {
+        Building b = describing;
+        if (name == "burn_aura") __result += " (" + BurnPerSecond(b, v).ToString("0.#") + " DPS)";
+        else if (name == "heal_aura") __result += " (" + (5f * v / 12f * Relics.AuraMult() * Relics.HealAuraMult() * Support(b)).ToString("0.#") + " HPS)";
+        else if (name == "armor_buff_aura") __result += " (+" + (2f * v / 12f * Relics.AuraMult() * Support(b)).ToString("0.#") + " armor)";
+    }
+
+    private static float Support(Building b) { return b == null ? 1f : b.SupportAuraMult(); }
+
+    private static float BurnPerSecond(Building b, float v)
+    {
+        float slow;
+        if (b != null && Relics.Has("flashpoint") && b.EffectiveSpecials().TryGetValue("slow_aura", out slow)) v += 0.4f * slow;
+        float dps = 7.56f * v / 12f * Relics.AuraMult() * Relics.BurnAuraRateMult() * (1f + CommunalTalents.BurnAuraPct) * Relics.BurnMult();
+        if (b != null && Relics.Has("superburn")) dps *= 1f + 2f * Mathf.Clamp01(b.EffectiveDamage() / 200f);
+        // Ticking grows during a wave and starts over with the next one.
+        if (!WaveState.Combat && Relics.Has("ticking")) dps /= 1f + Mathf.Clamp01(WaveState.CombatTime / 60f);
+        return dps;
     }
 
     private static string Grey(string s) { return "<color=#999>" + s + "</color>"; }       // the game's own style

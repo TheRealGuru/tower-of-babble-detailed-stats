@@ -1,10 +1,11 @@
 # Towers of Babble: Detailed Stats
 
 Hold **Ctrl** while pointing at a tower, and its hover box shows where its damage came from in the last wave.
+It also shows what burn, heal and armor auras really do.
 
 ![A burn tower's hover box with Ctrl held](images/burn.png)
 
-## What it shows
+## Damage breakdown
 
 | Line | Meaning |
 |---|---|
@@ -20,10 +21,21 @@ During a wave it shows that wave so far. It only reads what happens: damage and 
 
 ![A crit tower wasting most of its damage](images/crit.png)
 
-Two things to know:
+Its numbers can differ from the game's own Damage list, which counts overkill from hits, and gives each burn tick to
+one tower when auras overlap. Here the burn is split by how much each tower added.
 
-- The game's own Damage list counts overkill from hits, so its numbers can be higher than these.
-- When burn auras overlap, the game credits each burn tick to the strongest one only.
+## Aura numbers
+
+Always shown, no key needed, including in the detailed preview of a word you haven't built. Relics are counted.
+
+| Aura | Shows | When several overlap |
+|---|---|---|
+| Burn Aura | Damage per second to each enemy in range (DPS) | They add up |
+| Heal Aura | Health per second to each building in range (HPS), 10x that between waves | They add up |
+| Armor Aura | Armor given to each building in range | They add up |
+| Slow Aura | Slow % (the game already shows this one) | The strongest one wins |
+
+![A burn aura, a heal aura and an armor aura](images/auras.png)
 
 ## Install
 
